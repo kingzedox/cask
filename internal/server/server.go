@@ -5,12 +5,17 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"cask/internal/codegen"
@@ -18,10 +23,14 @@ import (
 	"cask/internal/rpc"
 )
 
-type api struct{ rpcURL, gnowebURL string }
+type api struct {
+	rpcURL, gnowebURL, indexerURL string
+	webhookMu                     sync.RWMutex
+	webhooks                      map[string]webhookSubscription
+}
 
-func ListenAndServe(addr, rpcURL, gnowebURL, webDir string) error {
-	a := &api{rpcURL: rpcURL, gnowebURL: gnowebURL}
+func ListenAndServe(addr, rpcURL, gnowebURL, indexerURL, webDir string) error {
+	a := &api{rpcURL: rpcURL, gnowebURL: gnowebURL, indexerURL: indexerURL, webhooks: make(map[string]webhookSubscription)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", a.health)
 	mux.HandleFunc("/api/inspect", a.inspect)
@@ -30,9 +39,13 @@ func ListenAndServe(addr, rpcURL, gnowebURL, webDir string) error {
 	mux.HandleFunc("/api/render", a.render)
 	mux.HandleFunc("/api/events", a.events)
 	mux.HandleFunc("/api/webhook-test", a.webhookTest)
+	mux.HandleFunc("/api/webhook-subscriptions", a.webhookSubscriptions)
 	mux.Handle("/", http.FileServer(http.Dir(webDir)))
 	s := &http.Server{Addr: addr, Handler: cors(mux), ReadHeaderTimeout: 5 * time.Second}
 	log.Printf("Cask API and playground listening at http://%s", addr)
+	watchCtx, cancelWatch := context.WithCancel(context.Background())
+	defer cancelWatch()
+	go a.watchWebhooks(watchCtx)
 	return s.ListenAndServe()
 }
 
@@ -40,7 +53,7 @@ func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Last-Event-ID")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -139,6 +152,76 @@ type webhookRequest struct {
 	Event map[string]any `json:"event"`
 }
 
+type webhookSubscriptionRequest struct {
+	URL     string `json:"url"`
+	PkgPath string `json:"pkgPath"`
+	ID      string `json:"id"`
+}
+
+type webhookSubscription struct {
+	ID      string
+	URL     string
+	PkgPath string
+}
+
+func validateWebhookURL(raw string) (*url.URL, error) {
+	target, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || target.Scheme != "https" || target.User != nil || (target.Port() != "" && target.Port() != "443") {
+		return nil, fmt.Errorf("use an HTTPS Discord or Slack incoming webhook URL")
+	}
+	switch target.Hostname() {
+	case "discord.com":
+		if !strings.HasPrefix(target.Path, "/api/webhooks/") {
+			return nil, fmt.Errorf("invalid Discord webhook path")
+		}
+	case "hooks.slack.com":
+		if !strings.HasPrefix(target.Path, "/services/") {
+			return nil, fmt.Errorf("invalid Slack webhook path")
+		}
+	default:
+		return nil, fmt.Errorf("use an HTTPS Discord or Slack incoming webhook URL")
+	}
+	return target, nil
+}
+
+func (a *api) webhookSubscriptions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
+		method(w)
+		return
+	}
+	var in webhookSubscriptionRequest
+	if !decode(w, r, &in) {
+		return
+	}
+	if r.Method == http.MethodDelete {
+		a.webhookMu.Lock()
+		delete(a.webhooks, in.ID)
+		a.webhookMu.Unlock()
+		jsonOut(w, map[string]string{"status": "stopped"})
+		return
+	}
+	if !strings.HasPrefix(in.PkgPath, "gno.land/r/") || strings.ContainsAny(in.PkgPath, " \t\r\n") {
+		http.Error(w, "pkgPath must be a deployed gno.land/r/ realm path", http.StatusBadRequest)
+		return
+	}
+	target, err := validateWebhookURL(in.URL)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var token [18]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		fail(w, err)
+		return
+	}
+	id := base64.RawURLEncoding.EncodeToString(token[:])
+	sub := webhookSubscription{ID: id, URL: target.String(), PkgPath: in.PkgPath}
+	a.webhookMu.Lock()
+	a.webhooks[id] = sub
+	a.webhookMu.Unlock()
+	jsonOut(w, map[string]string{"id": id, "status": "listening", "pkgPath": sub.PkgPath})
+}
+
 // webhookTest sends one user-requested sample event to a Discord or Slack
 // incoming webhook. Restricting hosts prevents this local helper becoming an SSRF proxy.
 func (a *api) webhookTest(w http.ResponseWriter, r *http.Request) {
@@ -150,45 +233,123 @@ func (a *api) webhookTest(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	target, err := url.Parse(strings.TrimSpace(in.URL))
-	if err != nil || target.Scheme != "https" || target.User != nil || (target.Port() != "" && target.Port() != "443") || (target.Hostname() != "discord.com" && target.Hostname() != "hooks.slack.com") {
-		http.Error(w, "Use an HTTPS Discord or Slack incoming webhook URL", 400)
-		return
-	}
-	if target.Hostname() == "discord.com" && !strings.HasPrefix(target.Path, "/api/webhooks/") {
-		http.Error(w, "Invalid Discord webhook path", 400)
-		return
-	}
-	if target.Hostname() == "hooks.slack.com" && !strings.HasPrefix(target.Path, "/services/") {
-		http.Error(w, "Invalid Slack webhook path", 400)
+	target, err := validateWebhookURL(in.URL)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if in.Event == nil {
 		in.Event = map[string]any{"type": "CaskTest", "pkgPath": "gno.land/r/g1swuw7xfwszygn9xzexht8ztvglgjqesgjdp2g0/directory", "attrs": map[string]string{"message": "Cask webhook test"}}
 	}
-	encoded, _ := json.Marshal(in.Event)
-	payload := map[string]any{"content": "Cask event: " + string(encoded), "text": "Cask event: " + string(encoded)}
-	body, _ := json.Marshal(payload)
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
-	if err != nil {
-		fail(w, err)
+	if err := postWebhook(r.Context(), target.String(), in.Event); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
+	}
+	jsonOut(w, map[string]string{"status": "sent"})
+}
+
+func (a *api) webhookSnapshot() []webhookSubscription {
+	a.webhookMu.RLock()
+	defer a.webhookMu.RUnlock()
+	result := make([]webhookSubscription, 0, len(a.webhooks))
+	for _, sub := range a.webhooks {
+		result = append(result, sub)
+	}
+	return result
+}
+
+// watchWebhooks polls indexed transactions while at least one subscription is
+// active. The first poll establishes a baseline so subscribing never replays
+// old events. Subscriptions are intentionally memory-only for this local tool.
+func (a *api) watchWebhooks(ctx context.Context) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	seen := make(map[string]bool)
+	initialized := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if len(a.webhookSnapshot()) == 0 {
+			initialized = false
+			seen = make(map[string]bool)
+			continue
+		}
+		queryCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		events, err := a.indexedEvents(queryCtx, "", 30)
+		cancel()
+		if err != nil {
+			log.Printf("Cask webhook watcher: tx-indexer query failed: %v", err)
+			continue
+		}
+		if !initialized {
+			for _, ev := range events {
+				seen[ev.ID] = true
+			}
+			initialized = true
+			continue
+		}
+		for _, ev := range events {
+			if ev.ID == "" || seen[ev.ID] {
+				continue
+			}
+			seen[ev.ID] = true
+			for _, sub := range a.webhookSnapshot() {
+				if ev.PkgPath != sub.PkgPath {
+					continue
+				}
+				payload := map[string]any{"type": ev.Type, "pkgPath": ev.PkgPath, "blockHeight": ev.BlockHeight, "txHash": ev.TxHash, "attrs": ev.Attrs}
+				if err := postWebhook(ctx, sub.URL, payload); err != nil {
+					log.Printf("Cask webhook delivery failed for %s event %s: %v", sub.PkgPath, ev.ID, err)
+				}
+			}
+		}
+		if len(seen) > 4096 {
+			ids := make([]string, 0, len(seen))
+			for id := range seen {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			for _, id := range ids[:len(ids)-2048] {
+				delete(seen, id)
+			}
+		}
+	}
+}
+
+func postWebhook(parent context.Context, target string, event any) error {
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		return fmt.Errorf("encode event: %w", err)
+	}
+	message := "Cask · Gno event\n" + string(encoded)
+	if len(message) > 1800 {
+		message = message[:1797] + "..."
+	}
+	payload := map[string]string{"content": message, "text": message}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("encode webhook message: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	if err != nil {
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	webhookClient := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := webhookClient.Do(req)
 	if err != nil {
-		fail(w, err)
-		return
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		http.Error(w, fmt.Sprintf("webhook returned HTTP %d", resp.StatusCode), 502)
-		return
+		return fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
 	}
-	jsonOut(w, map[string]string{"status": "sent"})
+	return nil
 }
 func (a *api) load(ctx context.Context, pkgPath string) (*parser.RealmSchema, error) {
 	if strings.TrimSpace(pkgPath) == "" {
@@ -203,8 +364,7 @@ func (a *api) load(ctx context.Context, pkgPath string) (*parser.RealmSchema, er
 	return parser.ParseFiles(pkgPath, files)
 }
 
-// events polls the node's indexed transaction search and forwards newly seen
-// event records. It needs a node with tx indexing enabled.
+// events polls the configured transaction indexer and streams newly seen events.
 func (a *api) events(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		method(w)
@@ -219,16 +379,15 @@ func (a *api) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	pkg := r.URL.Query().Get("pkg")
-	client := rpc.NewClient(a.rpcURL, a.gnowebURL)
 	seen := map[string]bool{}
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		raw, err := client.TxSearch(ctx, "tm.event = 'Tx'", 1, 30)
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		events, err := a.indexedEvents(ctx, pkg, 30)
 		cancel()
 		if err == nil {
-			for _, ev := range decodeEvents(raw, pkg) {
+			for _, ev := range events {
 				if seen[ev.ID] {
 					continue
 				}
@@ -246,6 +405,98 @@ func (a *api) events(w http.ResponseWriter, r *http.Request) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// indexedEvents queries the Gno tx-indexer. Public RPC nodes don't expose
+// tx_search; event history is available through the network's GraphQL indexer.
+func (a *api) indexedEvents(ctx context.Context, pkg string, limit int) ([]streamEvent, error) {
+	if limit < 1 || limit > 100 {
+		limit = 30
+	}
+	query := fmt.Sprintf(`query CaskRecentEvents {
+		getTransactions(where: { success: { eq: true } }, order: { heightAndIndex: DESC }, limit: %d) {
+			hash
+			block_height
+			response {
+				events {
+					... on GnoEvent { type pkg_path attrs { key value } }
+				}
+			}
+		}
+	}`, limit)
+	body, err := json.Marshal(map[string]string{"query": query})
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, a.indexerURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 8 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	responseBody, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("indexer HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(responseBody)))
+	}
+	var result struct {
+		Data struct {
+			GetTransactions []struct {
+				Hash        string `json:"hash"`
+				BlockHeight int64  `json:"block_height"`
+				Response    struct {
+					Events []struct {
+						Type    string `json:"type"`
+						PkgPath string `json:"pkg_path"`
+						Attrs   []struct {
+							Key   string `json:"key"`
+							Value string `json:"value"`
+						} `json:"attrs"`
+					} `json:"events"`
+				} `json:"response"`
+			} `json:"getTransactions"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(responseBody, &result); err != nil {
+		return nil, fmt.Errorf("decode indexer response: %w", err)
+	}
+	if len(result.Errors) > 0 {
+		return nil, fmt.Errorf("indexer GraphQL: %s", result.Errors[0].Message)
+	}
+	var events []streamEvent
+	for _, tx := range result.Data.GetTransactions {
+		for i, indexed := range tx.Response.Events {
+			attrs := make(map[string]string, len(indexed.Attrs))
+			for _, attr := range indexed.Attrs {
+				attrs[attr.Key] = attr.Value
+			}
+			path := attrs["pkgPath"]
+			if path == "" {
+				path = attrs["pkg_path"]
+			}
+			if path == "" {
+				path = indexed.PkgPath
+			}
+			if indexed.Type == "" || (pkg != "" && path != pkg) {
+				continue
+			}
+			events = append(events, streamEvent{
+				ID: fmt.Sprintf("%s-%d", tx.Hash, i), Type: indexed.Type, PkgPath: path,
+				BlockHeight: tx.BlockHeight, TxHash: tx.Hash, Attrs: attrs,
+			})
+		}
+	}
+	return events, nil
 }
 
 type streamEvent struct {
@@ -287,6 +538,12 @@ func decodeEvents(raw json.RawMessage, pkg string) []streamEvent {
 			path := attrs["pkg_path"]
 			if path == "" {
 				path = attrs["pkgPath"]
+			}
+			if path == "" {
+				path, _ = rawEv["pkg_path"].(string)
+			}
+			if path == "" {
+				path, _ = rawEv["pkgPath"].(string)
 			}
 			if pkg != "" && path != pkg {
 				continue

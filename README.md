@@ -33,7 +33,7 @@ go run ./cmd/cask serve --addr 127.0.0.1:8090
 
 Open [http://127.0.0.1:8090](http://127.0.0.1:8090). The server serves the compiled app from `web/dist` by default. To use a different node, pass `--rpc` and optionally `--gnoweb`.
 
-The event feed polls the RPC node's `tx_search` endpoint and requires transaction indexing plus indexed realm package path attributes. Writes require the Adena browser extension connected to Onyx. Read calls and generation do not require a wallet. The webhook tester only sends after its button is clicked and accepts Discord/Slack incoming webhook endpoints.
+The event feed and live webhook delivery poll the network's transaction indexer (Onyx GraphQL indexer by default) and require indexed realm package path attributes. The chain RPC is used for realm source and read queries; it does not provide transaction search. To use another network, configure both `--rpc` and `--indexer` (or `CASK_RPC` and `CASK_INDEXER`). In the playground, enter a Discord or Slack incoming webhook URL, send a test alert, then enable live alerts for the inspected realm. Cask forwards newly observed matching events while the server is running; subscriptions are held in memory and disappear when the server restarts. Read calls and generation do not require a wallet. Writes require the Adena browser extension connected to Onyx.
 
 For frontend development with Vite, keep the Go API running and run `npm run dev:web` in another terminal. Open the Vite URL it prints; browser API requests go to `http://127.0.0.1:8090`.
 

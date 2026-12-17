@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	DefaultOnyxRPC    = "https://rpc.onyx.testnets.gno.land"
-	DefaultOnyxGnoweb = "https://onyx.testnets.gno.land"
-	DefaultLocalRPC   = "http://127.0.0.1:26657"
-	DefaultLocalWeb   = "http://127.0.0.1:8888"
+	DefaultOnyxRPC     = "https://rpc.onyx.testnets.gno.land"
+	DefaultOnyxGnoweb  = "https://onyx.testnets.gno.land"
+	DefaultOnyxIndexer = "https://indexer.onyx.testnets.gno.land/graphql/query"
+	DefaultLocalRPC    = "http://127.0.0.1:26657"
+	DefaultLocalWeb    = "http://127.0.0.1:8888"
 )
 
 // VMError represents a structured Gno VM or ABCI query error.

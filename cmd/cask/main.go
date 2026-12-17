@@ -252,11 +252,12 @@ func runServe(args []string) error {
 	addr := fs.String("addr", ":8090", "HTTP listen address")
 	rpcURL := fs.String("rpc", envOr("CASK_RPC", rpc.DefaultOnyxRPC), "RPC endpoint URL")
 	gnowebURL := fs.String("gnoweb", envOr("CASK_GNOWEB", rpc.DefaultOnyxGnoweb), "gnoweb source fallback URL")
+	indexerURL := fs.String("indexer", envOr("CASK_INDEXER", rpc.DefaultOnyxIndexer), "transaction indexer GraphQL endpoint URL")
 	webDir := fs.String("web", "web/dist", "playground static files directory (build the web app first)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	return server.ListenAndServe(*addr, *rpcURL, *gnowebURL, *webDir)
+	return server.ListenAndServe(*addr, *rpcURL, *gnowebURL, *indexerURL, *webDir)
 }
 
 func loadSourceFiles(ctx context.Context, pkgPath, localDir, rpcURL, gnowebURL string) (map[string]string, error) {
@@ -300,6 +301,6 @@ func printUsage() {
 	fmt.Println("  inspect <realm_path>          Inspect parsed structs, functions, and events")
 	fmt.Println("  eval <realm_path> <expr>      Evaluate a read-only expression via vm/qeval_json")
 	fmt.Println("  render <realm_path> [path]    Fetch Render(path) Markdown via vm/qrender")
-	fmt.Println("  serve [--addr :8090]           Run the REST/SSE API and web playground")
+	fmt.Println("  serve [--addr :8090] [--indexer URL] Run the REST/SSE API and web playground")
 	fmt.Println("  version                       Print cask version")
 }
