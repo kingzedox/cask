@@ -24,17 +24,18 @@ Requires Go and Node.js/npm. Install workspace dependencies once:
 npm install
 ```
 
-Start the API and static playground from the repository root:
+Build the browser app, then start the API and serve the built playground from the repository root:
 
 ```sh
-go run ./cmd/cask serve --addr :8090
+npm run build:web
+go run ./cmd/cask serve --addr 127.0.0.1:8090
 ```
 
-Open [http://localhost:8090](http://localhost:8090). To use a different node, pass `--rpc` and optionally `--gnoweb`.
+Open [http://127.0.0.1:8090](http://127.0.0.1:8090). The server serves the compiled app from `web/dist` by default. To use a different node, pass `--rpc` and optionally `--gnoweb`.
 
 The event feed polls the RPC node's `tx_search` endpoint and requires transaction indexing plus indexed realm package path attributes. Writes require the Adena browser extension connected to Onyx. Read calls and generation do not require a wallet. The webhook tester only sends after its button is clicked and accepts Discord/Slack incoming webhook endpoints.
 
-For frontend development with Vite, run `npm run dev:web` in another terminal; the browser app expects the API at `http://localhost:8090`.
+For frontend development with Vite, keep the Go API running and run `npm run dev:web` in another terminal. Open the Vite URL it prints; browser API requests go to `http://127.0.0.1:8090`.
 
 ## Onyx deployment
 

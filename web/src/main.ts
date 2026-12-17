@@ -7,7 +7,7 @@ type Fn={name:string;kind:string;doc?:string;params:Param[];returns:Param[]};
 type Schema={pkgPath:string;packageName:string;structs:{name:string;fields:Param[]}[];functions:Fn[];events:{name:string;source:string;fields:Param[]}[]};
 type Generated={schema:Schema;clientTs:string;hooksTsx:string};
 const root=document.querySelector<HTMLDivElement>("#app")!;
-const api=localStorage.getItem("cask.api")||"http://localhost:8090";
+const api=localStorage.getItem("cask.api")||"http://127.0.0.1:8090";
 const presets=["gno.land/r/g1swuw7xfwszygn9xzexht8ztvglgjqesgjdp2g0/directory","gno.land/r/demo/auction"];
 let current:Schema|undefined; let stream:EventSource|undefined; let client=new CaskClient({rpcUrl:"https://rpc.onyx.testnets.gno.land"});
 root.innerHTML=`<header><a class="brand" href="#"><span class="mark">C</span><span>CASK<small>REALM WORKBENCH</small></span></a><div class="network"><i></i> ONYX TESTNET <span id="api-status">CONNECTING</span></div></header>

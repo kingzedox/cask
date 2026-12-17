@@ -32,7 +32,7 @@ func ListenAndServe(addr, rpcURL, gnowebURL, webDir string) error {
 	mux.HandleFunc("/api/webhook-test", a.webhookTest)
 	mux.Handle("/", http.FileServer(http.Dir(webDir)))
 	s := &http.Server{Addr: addr, Handler: cors(mux), ReadHeaderTimeout: 5 * time.Second}
-	log.Printf("Cask API and playground listening at http://localhost%s", addr)
+	log.Printf("Cask API and playground listening at http://%s", addr)
 	return s.ListenAndServe()
 }
 

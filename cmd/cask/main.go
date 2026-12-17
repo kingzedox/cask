@@ -252,7 +252,7 @@ func runServe(args []string) error {
 	addr := fs.String("addr", ":8090", "HTTP listen address")
 	rpcURL := fs.String("rpc", envOr("CASK_RPC", rpc.DefaultOnyxRPC), "RPC endpoint URL")
 	gnowebURL := fs.String("gnoweb", envOr("CASK_GNOWEB", rpc.DefaultOnyxGnoweb), "gnoweb source fallback URL")
-	webDir := fs.String("web", "web", "playground static files directory")
+	webDir := fs.String("web", "web/dist", "playground static files directory (build the web app first)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
