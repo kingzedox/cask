@@ -1,0 +1,13 @@
+{
+  "name": "cask-monorepo",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "web"
+  ],
+  "scripts": {
+    "build:sdk": "npm --workspace=packages/sdk run build",
+    "dev:web": "npm --workspace=web run dev",
+    "build:web": "npm --workspace=web run build"
+  }
+}
