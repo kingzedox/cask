@@ -69,4 +69,4 @@ go run ./cmd/cask inspect --local ./gno/r/cask/directory gno.land/r/g1swuw7xfwsz
 
 ## Current scope
 
-The generator uses Go's AST parser and is intentionally source-based. It does not resolve every Gno type or infer arbitrary event schemas; unsupported external types are represented conservatively. The live feed depends on the node's indexed transaction search support. General-purpose webhook subscriptions and a GraphQL indexer are not currently included.
+The generator uses Go's AST parser and is intentionally source-based. It does not resolve every Gno type or infer arbitrary event schemas; unsupported external types are represented conservatively. The live feed and webhook watcher query the configured transaction indexer (Onyx's GraphQL indexer by default). Live Discord/Slack subscriptions are held in server memory and are cleared when Cask restarts. Webhook destinations are limited to Discord and Slack incoming webhooks.
